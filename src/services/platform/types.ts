@@ -33,7 +33,7 @@ export type Platform = {
   on(type: 'out', listener: (isKill: boolean) => void): () => void
   emit(type: 'sync' | 'enter' | 'out', value?: boolean): void
   openExternal(url: string): void
-  copyText(text: string): void
+  copyText(text: string): Promise<boolean>
 }
 export type DesktopBridge = {
   deviceName: string
@@ -49,6 +49,6 @@ export type DesktopBridge = {
   legacy(): { sessions: Session[]; settings: Record<string, string> }
   on(type: 'enter' | 'out', listener: (value?: boolean) => void): () => void
   openExternal(url: string): void
-  copyText(text: string): void
+  copyText(text: string): void | Promise<void>
 }
 declare global { interface Window { chatDesktop?: DesktopBridge } }

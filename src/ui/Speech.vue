@@ -1,11 +1,12 @@
 <template>
   <view class="speech-control" :payload="payload" :change:payload="audio.configure">
     <!-- #ifdef H5 -->
-    <view class="text-button" @click="audio.toggle">{{ label }}</view>
+    <view v-if="mode === 'input'" class="voice-input" role="button" :title="label" :aria-label="label" @click="audio.toggle"><image v-if="inputIdle" src="/static/icons/microphone.svg" /><text v-else>{{ label }}</text></view>
+    <view v-else class="speech-action" :class="{ active: readIcon !== 'volume' }" role="button" tabindex="0" :title="label" :aria-label="label" @click="audio.toggle" @keydown.enter.prevent="audio.toggle" @keydown.space.prevent="audio.toggle"><image :class="{ spinning: readIcon === 'loading' }" :src="`/static/icons/${readIcon}.svg`" /></view>
     <!-- #endif -->
     <!-- #ifdef APP-PLUS -->
-    <view v-if="mode === 'input'" class="text-button" @click="nativeToggle">{{ label }}</view>
-    <view v-else class="text-button" @click="audio.toggle">{{ label }}</view>
+    <view v-if="mode === 'input'" class="voice-input" role="button" :title="label" :aria-label="label" @click="nativeToggle"><image v-if="inputIdle" src="/static/icons/microphone.svg" /><text v-else>{{ label }}</text></view>
+    <view v-else class="speech-action" :class="{ active: readIcon !== 'volume' }" role="button" tabindex="0" :title="label" :aria-label="label" @click="audio.toggle"><image :class="{ spinning: readIcon === 'loading' }" :src="`/static/icons/${readIcon}.svg`" /></view>
     <!-- #endif -->
   </view>
 </template>
@@ -27,6 +28,8 @@ export default defineComponent({
     const status = ref('idle')
     const payload = computed(() => ({ ...props, origin: API_ORIGIN }))
     const label = computed(() => status.value === 'recording' ? '■ 结束录音' : status.value === 'loading' ? '处理中…' : status.value === 'playing' ? '■ 停止朗读' : props.mode === 'input' ? '语音' : '朗读')
+    const readIcon = computed(() => status.value === 'loading' ? 'loading' : status.value === 'playing' ? 'stop' : 'volume')
+    const inputIdle = computed(() => status.value === 'idle')
     const setStatus = (value: string) => { status.value = value }
     const recognized = (text: string) => { emit('text', text) }
     const failed = (message: string) => { status.value = 'idle'; uni.showToast({ title: message || '语音处理失败', icon: 'none' }) }
@@ -67,7 +70,7 @@ export default defineComponent({
       recorder?.stop()
       // #endif
     })
-    return { payload, label, setStatus, recognized, failed,
+    return { payload, label, readIcon, inputIdle, setStatus, recognized, failed,
       // #ifdef APP-PLUS
       nativeToggle,
       // #endif
@@ -75,6 +78,10 @@ export default defineComponent({
   },
 })
 </script>
+<style scoped>
+.speech-action{display:flex;align-items:center;justify-content:center;width:28px;height:28px;padding:5px;border-radius:7px;cursor:pointer}.speech-action image{width:18px;height:18px}.speech-action:hover,.speech-action.active{background:var(--field)}.speech-action:focus-visible{outline:2px solid #8ca2ff;outline-offset:1px}.spinning{animation:speech-spin 1s linear infinite}@keyframes speech-spin{to{transform:rotate(360deg)}}
+.voice-input{display:flex;align-items:center;justify-content:center;min-width:28px;height:32px;padding:5px;border-radius:8px;cursor:pointer;font-size:10px;white-space:nowrap}.voice-input image{width:18px;height:18px}.voice-input:hover{background:var(--field)}
+</style>
 <script module="audio" lang="renderjs">
 import { startRecording } from '../services/speech/recorder.ts'
 let playing

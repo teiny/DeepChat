@@ -34,7 +34,7 @@ test('Vue shared core: desktop migration → upload → stream → sync during g
       { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
       { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'The document says hello.' } },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 8 } },
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 8 } },
       { type: 'message_stop' },
     ]
     return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
@@ -53,6 +53,13 @@ test('Vue shared core: desktop migration → upload → stream → sync during g
   app.setDraftText(null, 'Read the attached document')
   assert.equal(app.addDraftFiles(null, [new File(['hello'], 'clipboard.txt')], 'test-only'), null)
   await waitFor(() => Object.values(app.useUploads.getState().tasks).some(task => task.status === 'done'))
+  app.setModel('deepseek-v4-pro')
+  assert.deepEqual(app.addDraftFiles(null, [new File(['no upload'], 'blocked.txt')], 'test-only'), { key: 'attachmentsRequireFlash' })
+  assert.equal(app.sendMessage(null), false)
+  assert.equal(app.getDraft(null).attachments.length, 1)
+  assert.equal(requests.filter(request => request.url.endsWith('/messages')).length, 0)
+  assert.equal(requests.filter(request => request.url.endsWith('/files')).length, 1)
+  app.setModel('deepseek-flash')
   assert.equal(app.sendMessage(null), true)
   const id = app.useChatStore.getState().activeId
   await waitFor(async () => (await runtime.storage.load(id))?.messages[1].status === 'done')
@@ -63,6 +70,21 @@ test('Vue shared core: desktop migration → upload → stream → sync during g
   assert.equal(host.settings.size, 1) // 旧偏好只读，不再写入 uTools 云数据库。
   const request = JSON.parse(requests.find(request => request.url.endsWith('/messages')).init.body)
   assert.ok(request.messages.some(message => Array.isArray(message.content) && message.content.some(block => block.source?.file_id === 'file-test')))
+  app.setModel('deepseek-v4-pro')
+  app.setDraftText(id, 'Keep this draft')
+  assert.equal(app.sendMessage(id), false)
+  app.regenerateReply(id, saved.messages[1].id)
+  assert.equal(app.editMessage(id, saved.messages[0].id, 'Keep attachment'), false)
+  const original = app.useChatStore.getState().sessionCache[id]
+  app.useChatStore.setState({ sessionCache: { [id]: { ...original, messages: [original.messages[0], { ...original.messages[1], model: 'deepseek-v4-pro' }] } } })
+  app.continueReply(id, original.messages[1].id)
+  app.useChatStore.setState({ sessionCache: { [id]: { ...original, messages: [original.messages[0], { ...original.messages[1], model: 'deepseek-v4-pro', error: { kind: 'upload' } }] } } })
+  app.retryUpload(id, original.messages[1].id)
+  assert.equal(requests.filter(request => request.url.endsWith('/messages')).length, 1)
+  assert.equal(app.useChatStore.getState().sessionCache[id].messages.length, 2)
+  assert.equal(app.getDraft(id).text, 'Keep this draft')
+  app.useChatStore.setState({ sessionCache: { [id]: original } })
+  app.setModel('deepseek-flash')
   let release
   gate = new Promise(resolve => { release = resolve })
   app.setDraftText(id, 'Local second message')

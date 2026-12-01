@@ -104,9 +104,16 @@ async function createPlatform(): Promise<Platform> {
       plus.runtime.openURL(url)
       // #endif
     },
-    copyText: text => {
-      if (desktop) {desktop.copyText(text)}
-      else {uni.setClipboardData({ data: text })}
+    copyText: async text => {
+      try {
+        if (desktop) { await desktop.copyText(text) }
+        else { await uni.setClipboardData({ data: text, showToast: false }) }
+        if (typeof uni !== 'undefined') { uni.showToast({ title: '已复制', icon: 'none', duration: 1200 }) }
+        return true
+      } catch {
+        if (typeof uni !== 'undefined') { uni.showToast({ title: '复制失败，请重试', icon: 'none' }) }
+        return false
+      }
     },
   } as Platform
   if (desktop && !repository.getSetting('local:utools-v2-migrated')) {

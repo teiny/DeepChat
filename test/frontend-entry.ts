@@ -1,5 +1,6 @@
 export * from '../src/services/chat/store.js'
 export * from '../src/services/chat/drafts.js'
 export * from '../src/services/settings.js'
+export * from '../src/services/chat/usage.js'
 export { useUploads } from '../src/services/attachments.js'
 export * from '../src/services/platform/index.js'

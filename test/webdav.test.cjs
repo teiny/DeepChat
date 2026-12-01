@@ -22,12 +22,14 @@ const driver = () => {
 const config = { url: '', username: '测试用户', password: 'test-only-password', enabled: true }
 async function davServer(t) {
   const files = new Map(), requests = []
-  let version = 0, rejectWrites = false, failBlob = false, breakCas = false, gate, tagEnabled = true
+  let version = 0, rejectWrites = false, failBlob = false, breakCas = false, gate, tagEnabled = true, rejectResponse
   const server = http.createServer(async (request, response) => {
     let body = ''
     for await (const chunk of request) body += chunk
     requests.push({ method: request.method, path: request.url, body, headers: request.headers })
     if (gate) await gate(request)
+    const rejected = rejectResponse?.(request)
+    if (rejected) { response.writeHead(rejected.status, rejected.headers); response.end(rejected.body); return }
     const existing = files.get(request.url)
     if (request.headers.authorization !== `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`) { response.writeHead(401); response.end(); return }
     if (request.method === 'GET') {
@@ -47,7 +49,7 @@ async function davServer(t) {
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   return {
     files, requests, url: `http://127.0.0.1:${server.address().port}/`,
-    rejectWrites: value => { rejectWrites = value }, failBlob: value => { failBlob = value }, breakCas: value => { breakCas = value }, gate: value => { gate = value }, tag: value => { tagEnabled = value },
+    rejectWrites: value => { rejectWrites = value }, failBlob: value => { failBlob = value }, breakCas: value => { breakCas = value }, gate: value => { gate = value }, tag: value => { tagEnabled = value }, rejectResponse: value => { rejectResponse = value },
   }
 }
 const transport = async (url, options) => {
@@ -104,6 +106,15 @@ test('WebDAV: concurrent offline edits converge with a deterministic conflict co
   await sa.sync(); await sb.sync()
   assert.equal((await a.list()).length, 2)
 })
+
+test('WebDAV: pin and unpin metadata propagates in both directions without changing messages', async t => {
+  const { a, b, sa, sb } = await setup(t)
+  await a.save({ ...session(), pinned: true }); await sa.sync(); await sb.sync()
+  assert.equal((await b.list())[0].pinned, true)
+  await b.save({ ...await b.load('one'), pinned: false }); await sb.sync(); await sa.sync()
+  assert.equal((await a.list())[0].pinned, false)
+  assert.deepEqual((await a.load('one')).messages, session().messages)
+})
 test('WebDAV: deletion dominates a stale offline edit and removes remote content', async t => {
   const { a, b, sa, sb, dav } = await setup(t)
   await a.save(session()); await sa.sync(); await sb.sync()
@@ -143,6 +154,7 @@ test('uTools WebDAV uses the preload HTTP adapter without requiring browser CORS
   const { a, b, sb, dav, settings, WebDavSync } = await setup(t)
   const { bridge, temp, database } = require('./helpers.cjs')
   const host = bridge({ root: temp(t), db: database().db }).desktop
+  dav.rejectResponse(request => !request.headers['user-agent'] ? { status: 403, headers: {}, body: 'Client identification required' } : undefined)
   const sync = new WebDavSync(a, () => settings, host.request)
   t.after(() => sync.stop())
   await a.save(session())
@@ -150,4 +162,45 @@ test('uTools WebDAV uses the preload HTTP adapter without requiring browser CORS
   await sync.sync(); await sb.sync()
   assert.deepEqual(await b.load('one'), await a.load('one'))
   assert.ok(dav.requests.some(request => request.method === 'PUT' && request.path.endsWith('index.json')))
+  for (const request of dav.requests.filter(request => request.headers['user-agent']?.startsWith('DeepChat/'))) {
+    if (request.method === 'PUT') assert.equal(Number(request.headers['content-length']), Buffer.byteLength(request.body))
+  }
+  assert.ok(dav.requests.some(request => request.headers['user-agent']?.startsWith('DeepChat/')))
+})
+
+test('uTools WebDAV: 403 reports actual method/path and server reason with credentials redacted', async t => {
+  const { a, dav, settings, WebDavSync } = await setup(t)
+  const { bridge, temp, database } = require('./helpers.cjs')
+  const host = bridge({ root: temp(t), db: database().db }).desktop
+  settings.url += 'DeepChat/'
+  const sync = new WebDavSync(a, () => settings, host.request)
+  t.after(() => sync.stop())
+  const auth = Buffer.from(`${settings.username}:${settings.password}`).toString('base64')
+  dav.rejectResponse(() => ({ status: 403, headers: { 'Content-Type': 'application/xml', Server: 'test-dav' }, body: `<d:error xmlns:d="DAV:"><d:responsedescription>Write blocked: ${settings.password} Basic ${auth}</d:responsedescription></d:error>` }))
+  const diagnostic = method => error => {
+    assert.match(error.message, /WebDAV 403/)
+    assert.ok(error.message.includes(`请求：${method} /DeepChat/deepseek-chat-`))
+    assert.match(error.message, /Write blocked/)
+    assert.match(error.message, /test-dav/)
+    assert.ok(!error.message.includes(settings.password))
+    assert.ok(!error.message.includes(auth))
+    assert.ok(!error.message.includes('没有读写权限'))
+    return true
+  }
+  await assert.rejects(sync.test(settings), diagnostic('PUT'))
+  await assert.rejects(sync.sync(), diagnostic('GET'))
+  assert.match(sync.status.error, /请求：GET/)
+  dav.rejectResponse(() => ({ status: 403, headers: { Server: 'cloudflare', 'CF-Ray': 'test-ray', 'Content-Type': 'text/html' }, body: '<html><title>Attention Required! | Cloudflare</title><h1>Sorry, you have been blocked</h1></html>' }))
+  await assert.rejects(sync.test(settings), error => {
+    assert.match(error.message, /Cloudflare.*拦截/)
+    assert.match(error.message, /test-ray/)
+    assert.ok(!error.message.includes('<html>'))
+    return true
+  })
+})
+
+test('WebDAV: conditional probe rejection keeps HTTP error instead of claiming unsupported conditions', async t => {
+  const { sa, settings, dav } = await setup(t)
+  dav.rejectResponse(request => request.headers['if-match'] ? { status: 403, headers: {}, body: 'Conditional write blocked' } : undefined)
+  await assert.rejects(sa.test(settings), /WebDAV 403[\s\S]*Conditional write blocked/)
 })

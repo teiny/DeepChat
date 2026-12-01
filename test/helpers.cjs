@@ -37,11 +37,12 @@ exports.database = () => {
   }
   return { db, docs }
 }
-exports.bridge = ({ root, db, deviceId = 'device-a', nativePath = () => '' }) => {
+exports.bridge = ({ root, db, deviceId = 'device-a', nativePath = () => '', copyText, clipboardWrite }) => {
   const events = {}
   const settings = new Map()
   const localSecrets = new Map()
   const opened = []
+  const copied = [], nativeCopied = []
   const utools = {
     db,
     getNativeId: () => deviceId,
@@ -67,7 +68,7 @@ exports.bridge = ({ root, db, deviceId = 'device-a', nativePath = () => '' }) =>
     },
     shellOpenPath: (p) => opened.push(p),
     shellOpenExternal: (p) => opened.push(p),
-    copyText: () => {},
+    copyText: copyText || (text => { copied.push(text); return true }),
   }
   const file = path.resolve(__dirname, '../utools/preload.js')
   const localRequire = createRequire(file)
@@ -78,10 +79,10 @@ exports.bridge = ({ root, db, deviceId = 'device-a', nativePath = () => '' }) =>
     URL,
     Buffer,
     require: (id) =>
-      id === 'electron' ? { webUtils: { getPathForFile: nativePath } } : localRequire(id),
+      id === 'electron' ? { webUtils: { getPathForFile: nativePath }, clipboard: { writeText: clipboardWrite || (text => { nativeCopied.push(text) }) } } : localRequire(id),
   }
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), context, { filename: file })
-  return { desktop: context.window.chatDesktop, events, settings, localSecrets, opened }
+  return { desktop: context.window.chatDesktop, events, settings, localSecrets, opened, copied, nativeCopied }
 }
 exports.session = (id = 'one', files = []) => ({
   id,

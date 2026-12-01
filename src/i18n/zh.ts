@@ -1,4 +1,5 @@
 export const zh = {
+  attachmentsRequireFlash: '强力模式下附件不可用，请切换到快速模式',
   attachmentSaveFailed: '附件本机保存失败，请重试',
   attachmentOnOtherDevice: '原文件位于其他设备',
   attachmentUnavailable: '原文件已移动、删除或不可读取',

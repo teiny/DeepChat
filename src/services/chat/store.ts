@@ -3,7 +3,7 @@ import { platform as plugin } from '../platform/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import { CHAT_MODELS, type CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -23,6 +23,8 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import { beginUsageRequest } from './usage.js'
+import { ATTACHMENT_MODEL_HINT, conflictsWithAttachments } from './modelPolicy.js'
 import {
   applyEvent,
   canContinueReply,
@@ -40,8 +42,6 @@ import {
   type UserMessage,
 } from './types.js'
 
-/** deepseek-flash 同时支持深度思考与图片输入 */
-const MODEL: ChatModel = 'deepseek-flash'
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
@@ -52,6 +52,12 @@ const SAFETY_CHECK = { level: 'high' } as const
 const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
+
+const allowModelRequest = (model: (typeof CHAT_MODELS)[number], history: Message[], fileCount: number) => {
+  if (!conflictsWithAttachments(model, history, fileCount)) { return true }
+  if (typeof uni !== 'undefined') { uni.showToast({ title: ATTACHMENT_MODEL_HINT, icon: 'none' }) }
+  return false
+}
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -72,7 +78,7 @@ type ChatState = {
   initError: boolean
   /** 清空全部聊天期间锁定交互，提交成功前仍展示原有记录。 */
   clearingHistory: boolean
-  /** 仅列表元数据，按 updatedAt 降序；流式消息更新不会改变此数组。 */
+  /** 仅列表元数据，置顶优先、再按 updatedAt 降序；流式消息更新不会改变此数组。 */
   sessions: SessionSummary[]
   sessionCache: Record<string, Session>
   sessionLoadErrors: Record<string, boolean>
@@ -98,7 +104,7 @@ export const useChatStore = create<ChatState>(() => ({
 const { getState: get, setState: set } = useChatStore
 
 const sortSessions = (sessions: SessionSummary[]) =>
-  [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+  [...sessions].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
 
 const getSession = (id: string) => {
   const cache = get().sessionCache
@@ -111,7 +117,7 @@ const getStreamController = (id: string) => {
 }
 
 const sameSummary = (a: SessionSummary, b: SessionSummary) =>
-  a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+  a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt && !!a.pinned === !!b.pinned
 
 const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
@@ -186,19 +192,19 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ),
   }))
 
-const persist = (sessionId: string) => {
+const persist = (sessionId: string): Promise<boolean> => {
   const session = getSession(sessionId)
   if (session) {
     unsavedSessions.add(sessionId)
     if (deletingSessions.has(sessionId)) {
-      return
+      return Promise.resolve(false)
     }
     const epoch = historyEpoch
-    void db
+    return db
       .saveSession(session)
       .then(() => {
         if (epoch !== historyEpoch || !getSession(sessionId)) {
-          return
+          return false
         }
         if (getSession(sessionId) === session) {
           unsavedSessions.delete(sessionId)
@@ -209,6 +215,7 @@ const persist = (sessionId: string) => {
           }))
           trimSessionCache()
         }
+        return true
       })
       .catch((error: unknown) => {
         if (
@@ -219,7 +226,7 @@ const persist = (sessionId: string) => {
         }
         if ((error as Error | null)?.name === 'SessionDeletedError') {
           void refreshSyncedChats()
-          return
+          return false
         }
         db.reportStorageError('save session')(error)
         if (epoch === historyEpoch && getSession(sessionId)) {
@@ -227,8 +234,10 @@ const persist = (sessionId: string) => {
             sessionSaveErrors: { ...state.sessionSaveErrors, [sessionId]: true },
           }))
         }
+        return false
       })
   }
+  return Promise.resolve(false)
 }
 
 export const retrySaveSessions = () => {
@@ -280,14 +289,14 @@ export const bindChatPersistence = () => {
   }
 }
 
-/** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
+/** 创建回复时记录当前模型与开关，后续切换不影响正在生成的回答。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { model, thinking, search } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model,
     sourceDeviceId: plugin().deviceId,
     thinking,
     search,
@@ -453,7 +462,7 @@ const preserveConflict = async (id: string) => {
     unsavedSessions.delete(id)
     set((state) => ({
       sessionCache: { ...state.sessionCache, [copy.id]: copy },
-      sessions: [...state.sessions.filter(item => item.id !== copy.id), toSessionSummary(copy)],
+      sessions: sortSessions([...state.sessions.filter(item => item.id !== copy.id), toSessionSummary(copy)]),
       activeId: state.activeId === id ? copy.id : state.activeId,
       sessionSaveErrors: { ...state.sessionSaveErrors, [id]: false },
     }))
@@ -610,6 +619,26 @@ export const removeSession = (id: string): Promise<boolean> => {
   return task
 }
 
+export type BatchSessionResult = { succeeded: string[]; failed: string[] }
+const manageSessions = async (ids: string[], action: (id: string) => Promise<boolean>): Promise<BatchSessionResult> => {
+  const result: BatchSessionResult = { succeeded: [], failed: [] }
+  for (const id of new Set(ids)) {
+    try { (await action(id) ? result.succeeded : result.failed).push(id) }
+    catch { result.failed.push(id) }
+  }
+  return result
+}
+
+export const pinSessions = (ids: string[], pinned: boolean) => manageSessions(ids, async id => {
+  if (get().clearingHistory || deletingSessions.has(id) || !get().sessions.some(session => session.id === id)) { return false }
+  await ensureSessionLoaded(id)
+  if (!getSession(id) || get().clearingHistory || deletingSessions.has(id)) { return false }
+  updateSession(id, session => ({ ...session, pinned }))
+  return persist(id)
+})
+
+export const removeSessions = (ids: string[]) => manageSessions(ids, removeSession)
+
 const removeSessionData = async (id: string): Promise<boolean> => {
   if (get().clearingHistory || deletingSessions.has(id)) {
     return false
@@ -685,6 +714,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   if (sessionId === null) {
+    if (!allowModelRequest(useSettings.getState().model, [], files.length)) { return false }
     const session: Session = {
       id: createId(),
       title: '',
@@ -696,7 +726,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     sessionId = session.id
     touchSession(session.id)
     set((state) => ({
-      sessions: [toSessionSummary(session), ...state.sessions],
+      sessions: sortSessions([toSessionSummary(session), ...state.sessions]),
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
@@ -706,6 +736,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   const history = getVisibleMessages(current)
+  if (!allowModelRequest(useSettings.getState().model, history, files.length)) { return false }
   const question: UserMessage = {
     id: createId(),
     role: 'user',
@@ -745,6 +776,7 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
     return
   }
   const history = path.slice(0, index - 1)
+  if (!allowModelRequest(useSettings.getState().model, history, question.files.length)) { return }
   const reply = createReply()
   updateSession(sessionId, (s) => ({
     ...appendBranch(s, question.id, [reply]),
@@ -777,6 +809,7 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
     files: previous.files,
     createdAt: Date.now(),
   }
+  if (!allowModelRequest(useSettings.getState().model, path.slice(0, index), previous.files.length)) { return false }
   const reply = createReply()
   updateSession(sessionId, (s) => ({
     ...appendBranch(s, path[index - 1]?.id ?? null, [question, reply]),
@@ -818,11 +851,12 @@ export const continueReply = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const { thinking, search } = useSettings.getState()
+  const { model, thinking, search } = useSettings.getState()
   const reply: AssistantMessage = {
     ...previous,
-    // 未记录请求配置的回复，续写时使用默认模型和当前开关。
-    model: previous.model ?? MODEL,
+    // 续写使用原回答模型；该模型也必须满足附件限制。
+    // 未记录请求配置的旧回复，续写时使用当前模型和开关。
+    model: previous.model ?? model,
     thinking: previous.thinking ?? thinking,
     search: previous.search ?? search,
     status: 'pending',
@@ -830,6 +864,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
     stopDetails: undefined,
     error: undefined,
   }
+  if (!allowModelRequest(reply.model ?? model, path.slice(0, -2), question.files.length)) { return }
   updateReply(sessionId, reply)
   updateSession(sessionId, (s) => ({ ...s, updatedAt: Date.now() }))
   persist(sessionId)
@@ -857,6 +892,7 @@ export const retryUpload = (sessionId: string, messageId: string) => {
     return
   }
   const reply: AssistantMessage = { ...previous, status: 'pending', error: undefined }
+  if (!allowModelRequest(reply.model ?? useSettings.getState().model, path.slice(0, index - 1), question.files.length)) { return }
   updateReply(sessionId, reply)
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
@@ -1109,13 +1145,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let preparing = true
       let receivedContent = false
       try {
+        const refreshed = refreshRequest(sessionId, request)
+        if (!allowModelRequest(initial.model ?? CHAT_MODELS[0], refreshed.history, refreshed.question.files.length)) {
+          reply = settleReply(reply, 'error', Date.now(), { kind: 'protocol', message: ATTACHMENT_MODEL_HINT })
+          break
+        }
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
+        if (!allowModelRequest(initial.model ?? CHAT_MODELS[0], prepared.history, prepared.question.files.length)) {
+          reply = settleReply(reply, 'error', Date.now(), { kind: 'protocol', message: ATTACHMENT_MODEL_HINT })
+          break
+        }
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder
           : createLatestReminder(useSettings.getState())
-        reply = { ...reply, latestReminder }
+        reply = beginUsageRequest({ ...reply, latestReminder })
         updateReply(sessionId, reply)
         persist(sessionId)
         const messages = toRequestMessages(
@@ -1128,7 +1173,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const events = streamMessage(
           useSettings.getState().apiKey ?? '',
           {
-            model: initial.model ?? MODEL,
+            model: initial.model ?? CHAT_MODELS[0],
             system: SYSTEM_PROMPT,
             messages,
             thinking: { type: initial.thinking ? 'enabled' : 'disabled' },

@@ -62,22 +62,40 @@ export class WebDavSync {
     const timer = setTimeout(() => controller.abort(), 20000)
     try {
       const put = await this.send(normalized, name, 'PUT', '{}', { 'If-None-Match': '*' }, controller.signal)
-      if (![200, 201, 204].includes(put.status)) {this.fail(put)}
+      if (![200, 201, 204].includes(put.status)) {this.fail(put, normalized, 'PUT', name)}
       const get = await this.send(normalized, name, 'GET', undefined, {}, controller.signal)
-      if (get.status !== 200) {this.fail(get)}
+      if (get.status !== 200) {this.fail(get, normalized, 'GET', name)}
       if (!strongTag(get.headers.etag)) {throw new Error('服务需要返回强 ETag；Web 端还需通过 Access-Control-Expose-Headers 暴露 ETag')}
       const duplicate = await this.send(normalized, name, 'PUT', '{}', { 'If-None-Match': '*' }, controller.signal)
-      if (duplicate.status !== 412) {throw new Error('服务未执行 If-None-Match 条件创建，无法安全初始化同步目录')}
+      if (duplicate.status !== 412) {
+        if (![200, 201, 204].includes(duplicate.status)) {this.fail(duplicate, normalized, 'PUT', name)}
+        throw new Error('服务未执行 If-None-Match 条件创建，无法安全初始化同步目录')
+      }
       const wrong = await this.send(normalized, name, 'PUT', '{}', { 'If-Match': '"deepseek-invalid-etag"' }, controller.signal)
-      if (wrong.status !== 412) {throw new Error('服务未执行 If-Match 条件写入，无法安全同步多设备数据')}
+      if (wrong.status !== 412) {
+        if (![200, 201, 204].includes(wrong.status)) {this.fail(wrong, normalized, 'PUT', name)}
+        throw new Error('服务未执行 If-Match 条件写入，无法安全同步多设备数据')
+      }
     } finally {
       clearTimeout(timer)
       await this.send(normalized, name, 'DELETE').catch(() => {})
     }
   }
-  private fail(result: HttpResult): never {
-    const hints: Record<number, string> = { 401: '账号或密码错误', 403: '没有读写权限', 404: '目录不存在', 409: '请先在 WebDAV 服务创建该目录', 507: 'WebDAV 空间不足' }
-    throw new Error(`WebDAV ${result.status}：${hints[result.status] ?? result.text.slice(0, 160)}`)
+  private fail(result: HttpResult, config: WebDavConfig, method: string, name: string): never {
+    const hints: Record<number, string> = { 401: '账号或认证方式未被接受', 403: '服务器拒绝本次请求', 404: '目录或文件不存在', 409: '请先在 WebDAV 服务创建该目录', 507: 'WebDAV 空间不足' }
+    const secrets = [config.password, encodeURIComponent(config.password), basic(`${config.username}:${config.password}`)].filter(Boolean).sort((a, b) => b.length - a.length)
+    const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('***'), text)
+    const body = redact(result.text).slice(0, 8192)
+    const blocked = result.headers['cf-mitigated'] === 'challenge' || result.status === 403 && (/<title[^>]*>[^<]*Cloudflare/i.test(body) || /id=["']cf-error-details/i.test(body))
+    const detail = blocked ? '检测到 Cloudflare 拦截页面，请核对本次请求的防护事件。' : body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+    const lines = [
+      `WebDAV ${result.status}：${hints[result.status] ?? '请求失败'}`,
+      `请求：${method} ${new URL(`${config.url}${name}`).pathname}`,
+      result.headers.server ? `服务：${result.headers.server}` : '',
+      detail ? `响应：${detail}` : '',
+      result.headers['cf-ray'] ? `Cloudflare Ray ID：${result.headers['cf-ray']}` : '',
+    ]
+    throw new Error(redact(lines.filter(Boolean).join('\n')))
   }
   private send(config: WebDavConfig, name: string, method: string, body?: string, extra: Record<string, string> = {}, signal?: AbortSignal) {
     return this.http(`${config.url}${name}`, { method, headers: {
@@ -116,7 +134,7 @@ export class WebDavSync {
   private async round(config: WebDavConfig, signal: AbortSignal) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const response = await this.send(config, INDEX, 'GET', undefined, {}, signal)
-      if (![200, 404].includes(response.status)) {this.fail(response)}
+      if (![200, 404].includes(response.status)) {this.fail(response, config, 'GET', INDEX)}
       const tag = response.headers.etag
       if (response.status === 200 && !strongTag(tag)) {throw new Error('WebDAV 缺少可读取的强 ETag，已停止写入以保护远端数据')}
       const index: Index = response.status === 404 ? { schema: 1, records: {}, garbage: [] } : JSON.parse(response.text)
@@ -137,7 +155,7 @@ export class WebDavSync {
           else {
             const blob = await this.send(config, record.file, 'GET', undefined, {}, signal)
             if (blob.status === 404) { incomplete = true; break }
-            if (blob.status !== 200) {this.fail(blob)}
+            if (blob.status !== 200) {this.fail(blob, config, 'GET', record.file)}
             const value = JSON.parse(blob.text)
             if (value.id !== id.slice(5) || !Array.isArray(value.messages)) {throw new Error('WebDAV 会话内容无效')}
             remote[id] = { ...meta, value }
@@ -155,7 +173,7 @@ export class WebDavSync {
           // 冲突合并只改变向量时沿用内容版本；内容文件不可变，清单最后提交。
           if (index.records[record.id]?.file !== file) {
             const put = await this.send(config, file, 'PUT', JSON.stringify(value), { 'If-None-Match': '*' }, signal)
-            if (![200, 201, 204, 412].includes(put.status)) {this.fail(put)}
+            if (![200, 201, 204, 412].includes(put.status)) {this.fail(put, config, 'PUT', file)}
           }
           next.records[record.id] = { ...meta, file }
         }
@@ -167,7 +185,7 @@ export class WebDavSync {
       if (dirty) {
         const put = await this.send(config, INDEX, 'PUT', JSON.stringify(next), response.status === 404 ? { 'If-None-Match': '*' } : { 'If-Match': tag || '' }, signal)
         if (put.status === 412) {continue}
-        if (![200, 201, 204].includes(put.status)) {this.fail(put)}
+        if (![200, 201, 204].includes(put.status)) {this.fail(put, config, 'PUT', INDEX)}
       }
       // 与最新本地状态再次合并，网络请求期间的新消息不会被旧快照覆盖。
       await this.repo.merge(merged)

@@ -76,3 +76,6 @@ async function clearChats() {
   if (result.confirm) {await run(clearHistory, '聊天已删除，联网后会同步删除记录')}
 }
 </script>
+<style scoped>
+.error-text{white-space:pre-wrap}
+</style>

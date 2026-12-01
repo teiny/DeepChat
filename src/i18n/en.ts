@@ -1,6 +1,7 @@
 import type { zh } from './zh.js'
 
 export const en = {
+  attachmentsRequireFlash: 'Attachments are unavailable in Strong mode. Switch to Quick mode.',
   attachmentSaveFailed: 'Could not save the attachment locally. Please retry.',
   attachmentOnOtherDevice: 'Original file is on another device',
   attachmentUnavailable: 'Original file was moved, deleted, or is unreadable',

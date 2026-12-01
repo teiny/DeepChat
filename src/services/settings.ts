@@ -1,6 +1,7 @@
 import { createStore as create } from 'zustand/vanilla'
 import { platform as plugin } from './platform/index.js'
 import type { TtsVoice } from './api/speech.js'
+import { CHAT_MODELS, type ChatModel } from './api/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
 export type Locale = 'zh-CN' | 'en-US'
@@ -15,6 +16,7 @@ type Settings = {
   themePreference: ThemePreference
   location: UserLocation | null
   ttsVoice: TtsVoice
+  model: ChatModel
   thinking: boolean
   search: boolean
   siderCollapsed: boolean
@@ -26,6 +28,7 @@ const KEYS = {
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
   ttsVoice: 'chat-demo:tts-voice',
+  model: 'chat-demo:model',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
@@ -84,12 +87,16 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+const initialModel = (): ChatModel =>
+  CHAT_MODELS.find(model => model === read(KEYS.model)) ?? CHAT_MODELS[0]
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
   ttsVoice: initialTtsVoice(),
+  model: initialModel(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
@@ -114,6 +121,11 @@ export const setThemePreference = (themePreference: ThemePreference) => {
 export const setTtsVoice = (ttsVoice: TtsVoice) => {
   write(KEYS.ttsVoice, ttsVoice)
   useSettings.setState({ ttsVoice })
+}
+
+export const setModel = (model: ChatModel) => {
+  write(KEYS.model, model)
+  useSettings.setState({ model })
 }
 
 export const setApiKey = (apiKey: string | null) => {
@@ -144,6 +156,7 @@ export const bindSettingsSync = () => {
       location: initialLocation(),
       themePreference: initialThemePreference(),
       ttsVoice: initialTtsVoice(),
+      model: initialModel(),
       thinking: read(KEYS.thinking) === 'true',
       search: read(KEYS.search) === 'true',
       siderCollapsed: read(KEYS.siderCollapsed) === 'true',

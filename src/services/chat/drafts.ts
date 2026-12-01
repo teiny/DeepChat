@@ -12,6 +12,7 @@ import {
 } from '../attachments.js'
 import type { FileAttachment } from './types.js'
 import { platform as plugin, type LocalFileReference } from '../platform/index.js'
+import { useSettings } from '../settings.js'
 
 export type DraftAttachment = {
   /** 本机附件登记与上传任务的标识 */
@@ -97,6 +98,9 @@ export const addDraftFiles = (
 ): TranslationMessage | null => {
   if (files.length === 0) {
     return null
+  }
+  if (useSettings.getState().model === 'deepseek-v4-pro') {
+    return { key: 'attachmentsRequireFlash' }
   }
   const error = validateFiles(files, getDraft(sessionId).attachments.length)
   if (error) {

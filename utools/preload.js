@@ -1,11 +1,12 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const { webUtils } = require('electron')
+const { webUtils, clipboard } = require('electron')
 const { createStorage } = require('./storage.cjs')
 const { createFileStore } = require('./files.cjs')
 const http = require('node:http')
 const https = require('node:https')
+const userAgent = `DeepChat/${require('./plugin.json').version}`
 
 const root = utools.getPluginLocalDataPath()
 const deviceId = utools.getNativeId()
@@ -33,7 +34,11 @@ window.chatDesktop = {
       reject(new Error('不支持的 WebDAV 请求')); return
     }
     const request = (target.protocol === 'https:' ? https : http).request(target, {
-      method: options.method, headers: options.headers,
+      method: options.method, headers: {
+        'User-Agent': userAgent,
+        ...options.headers,
+        ...(options.body !== undefined ? { 'Content-Length': Buffer.byteLength(options.body) } : {}),
+      },
     }, response => {
       const chunks = []
       response.on('data', chunk => chunks.push(chunk))
@@ -91,5 +96,10 @@ window.chatDesktop = {
   openExternal: (url) => {
     if (/^https?:\/\//i.test(url)) utools.shellOpenExternal(url)
   },
-  copyText: (text) => utools.copyText(text),
+  copyText: async (text) => {
+    try {
+      if (typeof utools.copyText === 'function' && await utools.copyText(text) === true) return
+    } catch { /* SDK 不可用时使用宿主的系统剪贴板。 */ }
+    await clipboard.writeText(text)
+  },
 }
