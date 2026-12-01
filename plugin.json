@@ -1,0 +1,9 @@
+{
+  "main": "dist/index.html",
+  "logo": "utools/deepchat.png",
+  "preload": "utools/preload.js",
+  "version": "0.3.0",
+  "pluginSetting": { "single": true, "height": 680 },
+  "development": { "main": "http://localhost:8090" },
+  "features": [{ "code": "chat", "description": "DeepChat 聊天", "cmds": ["DeepChat"] }]
+}

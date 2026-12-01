@@ -1,0 +1,21 @@
+{
+  "name": "DeepChat",
+  "appid": "__UNI__DEEPSEEK",
+  "description": "支持 WebDAV 同步的 DeepChat 聊天客户端",
+  "versionName": "0.3.0",
+  "versionCode": "30",
+  "transformPx": false,
+  "vueVersion": "3",
+  "uniStatistics": { "enable": false },
+  "app-plus": {
+    "usingComponents": true,
+    "nvueCompiler": "uni-app",
+    "compilerVersion": 3,
+    "modules": { "IO": {}, "Uploader": {}, "Camera": {}, "Record": {}, "Audio": {} },
+    "distribute": {
+      "android": { "minSdkVersion": 23, "targetSdkVersion": 35, "permissions": ["<uses-permission android:name=\"android.permission.INTERNET\"/>", "<uses-permission android:name=\"android.permission.RECORD_AUDIO\"/>"] },
+      "icons": { "android": { "mdpi": "static/deepchat.png", "hdpi": "static/deepchat.png", "xhdpi": "static/deepchat.png", "xxhdpi": "static/deepchat.png", "xxxhdpi": "static/deepchat.png" } }
+    }
+  },
+  "h5": { "router": { "mode": "hash" }, "title": "DeepChat" }
+}

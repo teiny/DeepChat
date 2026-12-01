@@ -1,0 +1,8 @@
+{
+  "main": "index.html",
+  "logo": "deepchat.png",
+  "preload": "utools/preload.js",
+  "version": "0.3.0",
+  "pluginSetting": { "single": true, "height": 680 },
+  "features": [{ "code": "chat", "description": "DeepChat 聊天", "cmds": ["DeepChat"] }]
+}

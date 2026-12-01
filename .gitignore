@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.pnpm-store/
+.cache/
+.wrangler/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+tmp/
+legacy/
+test/legacy/

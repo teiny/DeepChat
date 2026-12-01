@@ -1,0 +1,4 @@
+{
+  "pages": [{ "path": "pages/chat/index", "style": { "navigationStyle": "custom", "disableScroll": true } }],
+  "globalStyle": { "navigationBarTitleText": "DeepChat", "backgroundColor": "#f7f8fa" }
+}
