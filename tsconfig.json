@@ -13,8 +13,6 @@
     ],
     "types": [
       "node",
-      "@dcloudio/types",
-      "html5plus",
       "vite/client"
     ],
     "allowSyntheticDefaultImports": true,
@@ -26,11 +24,5 @@
     "src/**/*.ts",
     "src/**/*.vue",
     "vite.config.ts"
-  ],
-  "exclude": [
-    "src/app",
-    "src/components",
-    "src/services/speech",
-    "src/services/markdown"
   ]
 }

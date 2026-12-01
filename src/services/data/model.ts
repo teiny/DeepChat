@@ -16,6 +16,16 @@ export type LocalState = {
   local: Record<string, string>
 }
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+/** JSON 对象的字段顺序不影响内容；数组顺序仍有意义。 */
+export function equalJson(a: unknown, b: unknown): boolean {
+  if (a === b) { return true }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') { return false }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => equalJson(value, b[index]))
+  }
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>, keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && equalJson(left[key], right[key]))
+}
 export const joinedClock = (a: Clock, b: Clock): Clock => {
   const result = { ...a }
   for (const [id, count] of Object.entries(b)) {result[id] = Math.max(result[id] ?? 0, count)}

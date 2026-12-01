@@ -2,10 +2,6 @@ import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
-import type { NativeFile } from '../platform/types.js'
-// #ifdef APP-PLUS
-import { nativeHttp, nativeUpload, nativeEvents } from '../platform/native.js'
-// #endif
 import type {
   ApiErrorBody,
   CreateMessageRequest,
@@ -74,13 +70,7 @@ const readErrorResponse = async (
 export const request = async (url: string, init: RequestInit): Promise<Response> => {
   let response: Response
   try {
-    // #ifdef APP-PLUS
-    const result = await nativeHttp(url, { method: init.method || 'GET', headers: init.headers as Record<string, string> || {}, body: init.body as string | undefined, signal: init.signal ?? undefined })
-    response = { ok: result.status >= 200 && result.status < 300, status: result.status, statusText: '', text: async () => result.text, json: async () => JSON.parse(result.text), headers: { get: (key: string) => result.headers[key.toLowerCase()] ?? null } } as Response
-    // #endif
-    // #ifdef H5
     response = await fetch(url, init)
-    // #endif
   } catch (error) {
     if (init.signal?.aborted) {
       throw error
@@ -120,12 +110,6 @@ export const uploadFile = async (
   signal?: AbortSignal
 ): Promise<FileObject> => {
   let uploaded: FileObject
-  // #ifdef APP-PLUS
-  const result = await nativeUpload(`${ANTHROPIC_BASE_URL}/files`, anthropicHeaders(apiKey, true), file as NativeFile, purpose, signal)
-  if (result.status < 200 || result.status >= 300) {throw new ApiError('http', result.text, result.status)}
-  uploaded = JSON.parse(result.text) as FileObject
-  // #endif
-  // #ifdef H5
   const form = new FormData()
   if (purpose) {
     form.append('purpose', String(purpose))
@@ -138,7 +122,6 @@ export const uploadFile = async (
     signal,
   })
   uploaded = (await response.json()) as FileObject
-  // #endif
   return uploaded
 }
 
@@ -166,21 +149,7 @@ export async function* streamMessage(
   body: CreateMessageRequest,
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
-  const headers = { ...anthropicHeaders(apiKey, hasFile(body)), 'Content-Type': 'application/json', Accept: 'text/event-stream' }
   let events: AsyncIterable<import('./sse.js').ServerSentEvent>
-  // #ifdef APP-PLUS
-  const source = nativeEvents(`${ANTHROPIC_BASE_URL}/messages`, headers, JSON.stringify({ ...body, stream: true }), signal)
-  events = (async function* () {
-    try { yield* source }
-    catch (error) {
-      const detail = error as Error & { status?: number }
-      let message = detail.message
-      try { const parsed: unknown = JSON.parse(message); if (isErrorBody(parsed)) { message = parsed.error.message } } catch { /* 非 JSON 网络错误 */ }
-      throw new ApiError(detail.status ? 'http' : 'network', message, detail.status)
-    }
-  })()
-  // #endif
-  // #ifdef H5
   const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
     method: 'POST',
     headers: {
@@ -196,7 +165,6 @@ export async function* streamMessage(
     throw await readErrorResponse(response, 'protocol', '')
   }
   events = readServerSentEvents(response.body, signal)
-  // #endif
   for await (const { event: eventName, data } of events) {
     let payload: unknown
     try {

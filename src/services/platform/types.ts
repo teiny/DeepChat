@@ -4,7 +4,6 @@ import type { WebDavSync } from '../sync/webdav.js'
 import type { HttpRequest } from '../sync/webdav.js'
 
 export type LocalFileReference = { sourceDeviceId: string; sourceDeviceName: string; originalPath: string; managed: boolean }
-export type NativeFile = File & { nativePath: string; sourcePath?: string }
 export type FileService = {
   prepare(id: string, file: File): Promise<LocalFileReference>
   release(id: string): void
@@ -13,7 +12,7 @@ export type FileService = {
   cleanup(sessions: Session[]): Promise<void>
 }
 export type Platform = {
-  kind: 'web' | 'utools' | 'android'
+  kind: 'web' | 'utools'
   deviceId: string
   deviceName: string
   repository: LocalRepository

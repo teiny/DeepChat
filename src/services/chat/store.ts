@@ -25,6 +25,7 @@ import {
 import { createLatestReminder } from './latestReminder.js'
 import { beginUsageRequest } from './usage.js'
 import { ATTACHMENT_MODEL_HINT, conflictsWithAttachments } from './modelPolicy.js'
+import { toast } from '../feedback.js'
 import {
   applyEvent,
   canContinueReply,
@@ -55,7 +56,7 @@ const FILE_RETRY_BASE_DELAY = 1000
 
 const allowModelRequest = (model: (typeof CHAT_MODELS)[number], history: Message[], fileCount: number) => {
   if (!conflictsWithAttachments(model, history, fileCount)) { return true }
-  if (typeof uni !== 'undefined') { uni.showToast({ title: ATTACHMENT_MODEL_HINT, icon: 'none' }) }
+  toast(ATTACHMENT_MODEL_HINT)
   return false
 }
 

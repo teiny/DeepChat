@@ -1,5 +1,0 @@
-import '../src/services/platform/polyfills.js'
-export * from '../src/services/platform/native.js'
-export * from '../src/services/sync/webdav.js'
-export * from '../src/services/api/client.js'
-export { getAbortReason } from '../src/utils/abort.js'

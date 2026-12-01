@@ -135,7 +135,7 @@ const enqueueUpload = (
         return
       }
       try {
-        const body = ('nativePath' in file || (typeof File !== 'undefined' && file instanceof File))
+        const body = (typeof File !== 'undefined' && file instanceof File)
           ? file as File : new File([file], name, { type: file.type })
         resolve((await uploadFile(apiKey, body, getUploadPurpose(name, isImage), signal)).id)
       } catch (error) {

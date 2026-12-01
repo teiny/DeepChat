@@ -1,4 +1,4 @@
-name: Check uTools plugin
+name: Check DeepChat Web and uTools
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read

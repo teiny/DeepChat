@@ -1,6 +1,5 @@
 import { createStore as create } from 'zustand/vanilla'
 import { platform as plugin } from './platform/index.js'
-import type { TtsVoice } from './api/speech.js'
 import { CHAT_MODELS, type ChatModel } from './api/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
@@ -15,7 +14,6 @@ type Settings = {
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
-  ttsVoice: TtsVoice
   model: ChatModel
   thinking: boolean
   search: boolean
@@ -27,7 +25,6 @@ const KEYS = {
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
-  ttsVoice: 'chat-demo:tts-voice',
   model: 'chat-demo:model',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
@@ -84,9 +81,6 @@ const initialThemePreference = (): ThemePreference => {
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
-/** 未保存过时使用服务端默认音色 stella（海星） */
-const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
-
 const initialModel = (): ChatModel =>
   CHAT_MODELS.find(model => model === read(KEYS.model)) ?? CHAT_MODELS[0]
 
@@ -95,7 +89,6 @@ export const useSettings = create<Settings>(() => ({
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
-  ttsVoice: initialTtsVoice(),
   model: initialModel(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
@@ -116,11 +109,6 @@ export const setLocation = (value: UserLocation | null) => {
 export const setThemePreference = (themePreference: ThemePreference) => {
   write(KEYS.themePreference, themePreference)
   useSettings.setState({ themePreference })
-}
-
-export const setTtsVoice = (ttsVoice: TtsVoice) => {
-  write(KEYS.ttsVoice, ttsVoice)
-  useSettings.setState({ ttsVoice })
 }
 
 export const setModel = (model: ChatModel) => {
@@ -155,7 +143,6 @@ export const bindSettingsSync = () => {
       locale: initialLocale(),
       location: initialLocation(),
       themePreference: initialThemePreference(),
-      ttsVoice: initialTtsVoice(),
       model: initialModel(),
       thinking: read(KEYS.thinking) === 'true',
       search: read(KEYS.search) === 'true',

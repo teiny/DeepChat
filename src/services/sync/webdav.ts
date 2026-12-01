@@ -1,4 +1,4 @@
-import { mergeMaps, type VersionedRecord } from '../data/model.js'
+import { dominates, equalJson, mergeMaps, type VersionedRecord } from '../data/model.js'
 import type { LocalRepository } from '../data/local.js'
 
 export type WebDavConfig = { url: string; username: string; password: string; enabled: boolean }
@@ -11,6 +11,19 @@ const INDEX = 'deepseek-chat-v1-index.json'
 const blobName = (record: VersionedRecord) => `deepseek-chat-${encodeURIComponent(record.id.slice(5))}-${record.revision}.json`
 const safeFile = (name: unknown): name is string => typeof name === 'string' && /^deepseek-chat-[a-zA-Z0-9%_.-]+\.json$/.test(name) && name !== INDEX
 const strongTag = (tag?: string) => typeof tag === 'string' && /^"[^"\r\n]+"$/.test(tag)
+function requireStrongTag(response: HttpResult, url: string): string {
+  const tag = response.headers.etag
+  if (strongTag(tag)) { return tag }
+  const reason = !tag
+    ? 'WebDAV 无法读取 ETag，请检查服务响应和跨域暴露配置。'
+    : tag.startsWith('W/') ? 'WebDAV 返回了弱 ETag，无法用于 If-Match 并发保护。' : 'WebDAV 返回的 ETag 格式无效，需使用双引号包围的强 ETag。'
+  throw new Error([
+    reason,
+    '已停止写入以保护远端数据。',
+    `请求：GET ${new URL(url).pathname}`,
+    !tag ? '服务需返回强 ETag；浏览器还需 WebDAV 的文件 GET 响应包含 Access-Control-Expose-Headers: ETag，仅在 OPTIONS 响应设置无效。' : '请让 WebDAV 服务及反向代理返回真实的强 ETag，并支持 If-Match 条件写入。',
+  ].join('\n'))
+}
 const sameRecords = (a: Record<string, VersionedRecord>, b: Record<string, VersionedRecord>) =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([id, record]) => {
     const other = b[id]
@@ -42,9 +55,11 @@ export class WebDavSync {
   private controller: AbortController | undefined
   private again = false
   private stopped = false
+  private failures = 0
+  private retryAt = 0
   private unsubscribe: () => void
   constructor(private repo: LocalRepository, private config: () => WebDavConfig, private http: HttpRequest) {
-    this.unsubscribe = repo.subscribe(remote => { if (!remote) { this.status.pending = true; if (this.running) {this.again = true;} this.schedule() } })
+    this.unsubscribe = repo.subscribe((remote, syncable) => { if (!remote && syncable) { this.status.pending = true; if (this.running) {this.again = true;} this.schedule() } })
   }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener) }
   private emit() { for (const listener of this.listeners) {listener()} }
@@ -53,7 +68,12 @@ export class WebDavSync {
     if (this.stopped) {return}
     if (!this.config().enabled) { this.status.phase = 'disabled'; this.status.error = ''; this.emit(); return }
     this.emit()
-    this.timer = setTimeout(() => { void this.sync().catch(() => {}) }, delay)
+    this.timer = setTimeout(() => { void this.sync().catch(() => {}) }, Math.max(delay, this.retryAt - Date.now()))
+  }
+  foreground() {
+    if (this.running || this.stopped) { return }
+    if (!this.status.pending && this.status.lastSuccess !== null && Date.now() - this.status.lastSuccess < 60000) { return }
+    this.schedule(0)
   }
   async test(config: WebDavConfig) {
     const normalized = normalizeConfig(config)
@@ -65,7 +85,7 @@ export class WebDavSync {
       if (![200, 201, 204].includes(put.status)) {this.fail(put, normalized, 'PUT', name)}
       const get = await this.send(normalized, name, 'GET', undefined, {}, controller.signal)
       if (get.status !== 200) {this.fail(get, normalized, 'GET', name)}
-      if (!strongTag(get.headers.etag)) {throw new Error('服务需要返回强 ETag；Web 端还需通过 Access-Control-Expose-Headers 暴露 ETag')}
+      requireStrongTag(get, `${normalized.url}${name}`)
       const duplicate = await this.send(normalized, name, 'PUT', '{}', { 'If-None-Match': '*' }, controller.signal)
       if (duplicate.status !== 412) {
         if (![200, 201, 204].includes(duplicate.status)) {this.fail(duplicate, normalized, 'PUT', name)}
@@ -120,13 +140,18 @@ export class WebDavSync {
         this.again = false
         await this.round(config, controller.signal)
       } while (this.again && !this.stopped)
+      clearTimeout(this.timer)
+      this.failures = 0; this.retryAt = 0
       this.status = { phase: 'idle', error: '', pending: false, lastSuccess: Date.now() }
-      this.schedule(60000)
     })().catch(error => {
       this.status.phase = 'error'
       this.status.error = error instanceof Error ? error.message : String(error)
       if (/fetch|network|网络|abort/i.test(this.status.error)) {this.status.error += '；请检查网络、HTTPS 和 WebDAV 跨域配置'}
-      if (!this.stopped) {this.schedule(30000)}
+      if (!this.stopped) {
+        const delay = Math.min(30000 * 2 ** Math.min(this.failures++, 5), 600000)
+        this.retryAt = Date.now() + delay
+        this.schedule(delay)
+      }
       throw error
     }).finally(() => { clearTimeout(timer); this.running = undefined; this.controller = undefined; this.emit() })
     return this.running
@@ -135,8 +160,7 @@ export class WebDavSync {
     for (let attempt = 0; attempt < 8; attempt++) {
       const response = await this.send(config, INDEX, 'GET', undefined, {}, signal)
       if (![200, 404].includes(response.status)) {this.fail(response, config, 'GET', INDEX)}
-      const tag = response.headers.etag
-      if (response.status === 200 && !strongTag(tag)) {throw new Error('WebDAV 缺少可读取的强 ETag，已停止写入以保护远端数据')}
+      const tag = response.status === 200 ? requireStrongTag(response, `${config.url}${INDEX}`) : undefined
       const index: Index = response.status === 404 ? { schema: 1, records: {}, garbage: [] } : JSON.parse(response.text)
       if (index.schema !== 1 || !index.records || typeof index.records !== 'object' || Array.isArray(index.records)) {throw new Error('WebDAV 数据版本或清单格式不受支持')}
       const remote: Record<string, VersionedRecord> = {}
@@ -151,7 +175,9 @@ export class WebDavSync {
         }
         else {
           if (!safeFile(record.file)) {throw new Error('WebDAV 会话文件名无效')}
-          if (local[id]?.revision === record.revision) {remote[id] = { ...meta, value: local[id].value }}
+          const known = local[id]
+          // 合并结果必定使用本地内容时，仅需远端元数据；并发编辑仍读取完整远端会话。
+          if (known && (known.deleted || known.revision === record.revision || dominates(known.clock, record.clock))) {remote[id] = { ...meta, value: known.value }}
           else {
             const blob = await this.send(config, record.file, 'GET', undefined, {}, signal)
             if (blob.status === 404) { incomplete = true; break }
@@ -181,7 +207,7 @@ export class WebDavSync {
       const liveFiles = new Set(Object.values(next.records).map(record => record.file).filter(Boolean))
       for (const record of Object.values(index.records)) {if (record.file && !liveFiles.has(record.file)) { next.garbage.push(record.file) }}
       next.garbage = [...new Set(next.garbage)].filter(file => !liveFiles.has(file))
-      const dirty = JSON.stringify(next.records) !== JSON.stringify(index.records) || next.garbage.length > 0
+      const dirty = !equalJson(next.records, index.records) || next.garbage.length > 0
       if (dirty) {
         const put = await this.send(config, INDEX, 'PUT', JSON.stringify(next), response.status === 404 ? { 'If-None-Match': '*' } : { 'If-Match': tag || '' }, signal)
         if (put.status === 412) {continue}
@@ -192,20 +218,24 @@ export class WebDavSync {
       if (!sameRecords(this.repo.snapshot(), merged)) {this.again = true}
       if (next.garbage.length) {
         const remaining: string[] = []
+        let failed: { response: HttpResult; file: string } | undefined
         for (const file of next.garbage) {
           const deleted = await this.send(config, file, 'DELETE', undefined, {}, signal)
-          if (![200, 204, 404].includes(deleted.status)) {remaining.push(file)}
+          if (![200, 204, 404].includes(deleted.status)) { remaining.push(file); failed ??= { response: deleted, file } }
         }
         // 清理结果在下一轮 CAS 合并，失败项留在清单，后续同步继续重试。
         if (remaining.length !== next.garbage.length) {
           const latest = await this.send(config, INDEX, 'GET', undefined, {}, signal)
-          if (latest.status === 200 && strongTag(latest.headers.etag)) {
-            const current: Index = JSON.parse(latest.text)
-            const removed = new Set(next.garbage.filter(file => !remaining.includes(file)))
-            current.garbage = current.garbage.filter(file => !removed.has(file))
-            await this.send(config, INDEX, 'PUT', JSON.stringify(current), { 'If-Match': latest.headers.etag }, signal)
-          }
+          if (latest.status !== 200) { this.fail(latest, config, 'GET', INDEX) }
+          const latestTag = requireStrongTag(latest, `${config.url}${INDEX}`)
+          const current: Index = JSON.parse(latest.text)
+          const removed = new Set(next.garbage.filter(file => !remaining.includes(file)))
+          current.garbage = current.garbage.filter(file => !removed.has(file))
+          const committed = await this.send(config, INDEX, 'PUT', JSON.stringify(current), { 'If-Match': latestTag }, signal)
+          if (committed.status === 412) { this.again = true }
+          else if (![200, 201, 204].includes(committed.status)) { this.fail(committed, config, 'PUT', INDEX) }
         }
+        if (failed) { this.fail(failed.response, config, 'DELETE', failed.file) }
       }
       return
     }
@@ -215,6 +245,7 @@ export class WebDavSync {
     clearTimeout(this.timer); this.controller?.abort()
     await this.running?.catch(() => {})
     clearTimeout(this.timer)
+    this.failures = 0; this.retryAt = 0
     this.status.lastSuccess = null
   }
   stop() { this.stopped = true; clearTimeout(this.timer); this.controller?.abort(); this.unsubscribe(); this.listeners.clear() }

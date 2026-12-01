@@ -18,10 +18,6 @@ const readUploadImage = async (blob: Blob) => {
 
 /** 复用旧 file_id 前，用本地原件检查当时上传的图片是否超限。 */
 export const isUploadImageOversized = async (blob: Blob): Promise<boolean> => {
-  if ('nativePath' in blob) {
-    const info = await uni.getImageInfo({ src: String(blob.nativePath) })
-    return Math.max(info.width, info.height) > MAX_IMAGE_EDGE
-  }
   return (await readUploadImage(blob)).longestEdge > MAX_IMAGE_EDGE
 }
 

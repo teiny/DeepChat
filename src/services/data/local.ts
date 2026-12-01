@@ -1,5 +1,5 @@
 import { createId } from '../../utils/id.js'
-import { clone, mergeMaps, type LocalState, type RecordValue, type VersionedRecord } from './model.js'
+import { clone, equalJson, mergeMaps, type LocalState, type RecordValue, type VersionedRecord } from './model.js'
 import { toSessionSummary, type Session } from '../chat/types.js'
 
 export interface StateDriver {
@@ -11,30 +11,32 @@ export const emptyState = (): LocalState => ({ schema: 1, deviceId: createId(), 
 export class LocalRepository {
   state = emptyState()
   private expected = new Map<string, string>()
-  private listeners = new Set<(remote: boolean) => void>()
+  private listeners = new Set<(remote: boolean, syncable: boolean) => void>()
   constructor(private driver: StateDriver) {}
   async init() {
     this.state = await this.driver.update(() => {})
   }
-  subscribe(listener: (remote: boolean) => void) {
+  subscribe(listener: (remote: boolean, syncable: boolean) => void) {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
-  private notify(remote: boolean) { for (const listener of this.listeners) {listener(remote)} }
+  private notify(remote: boolean, syncable = true) { for (const listener of this.listeners) {listener(remote, syncable)} }
   async reload() {
     this.state = await this.driver.read() ?? this.state
     this.notify(true)
   }
-  private async change(action: (state: LocalState) => void, remote = false) {
-    this.state = await this.driver.update(action)
-    this.notify(remote)
+  private async change(action: (state: LocalState) => boolean, remote = false, syncable = true) {
+    let changed = false
+    this.state = await this.driver.update(state => { changed = action(state) })
+    if (changed) { this.notify(remote, syncable) }
   }
   snapshot() { return clone(this.state.records) }
   async merge(records: Record<string, VersionedRecord>) {
-    await this.change(state => { state.records = mergeMaps(state.records, records) }, true)
+    await this.change(state => { state.records = mergeMaps(state.records, records); return true }, true)
   }
   async put(id: string, value: RecordValue, deleted = false, checkRevision = false) {
     let written: string | undefined
+    const nextValue = clone(value)
     await this.change(state => {
       const previous = state.records[id]
       if (previous?.deleted && !deleted) {
@@ -47,10 +49,15 @@ export class LocalRepository {
         error.name = 'SessionConflictError'
         throw error
       }
+      if (previous && previous.deleted === deleted && equalJson(previous.value, nextValue)) {
+        written = previous.revision
+        return false
+      }
       const clock = { ...previous?.clock }
       clock[state.deviceId] = (clock[state.deviceId] ?? 0) + 1
-      state.records[id] = { id, value: clone(value), deleted, clock, revision: createId() }
+      state.records[id] = { id, value: nextValue, deleted, clock, revision: createId() }
       written = state.records[id].revision
+      return true
     })
     if (written && checkRevision) {this.expected.set(id, written)}
   }
@@ -74,7 +81,7 @@ export class LocalRepository {
   }
   rename = async (id: string, title: string) => {
     const session = await this.load(id)
-    if (session) {await this.save({ ...session, title, updatedAt: Date.now() })}
+    if (session && session.title !== title) {await this.save({ ...session, title, updatedAt: Date.now() })}
   }
   remove = (id: string) => this.put(`chat:${id}`, null, true)
   clear = async () => { for (const session of await this.list()) {await this.remove(session.id)} }
@@ -86,10 +93,13 @@ export class LocalRepository {
   }
   async setSetting(key: string, value: string | null) {
     if (key === 'chat-demo:api-key' || key.startsWith('local:')) {
+      // 仍通知本机其他页面刷新配置，但不触发 WebDAV。
       await this.change(state => {
+        if ((state.local[key] ?? null) === value) { return false }
         if (value === null) {Reflect.deleteProperty(state.local, key)}
         else {state.local[key] = value}
-      })
+        return true
+      }, false, false)
     } else {await this.put(`pref:${key}`, value)}
   }
   sessions(): Session[] {
