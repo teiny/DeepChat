@@ -16,6 +16,8 @@ pnpm build
 
 `pnpm build` builds Web only, making it the standard build command for hosting platforms. Use `pnpm build:all` for both distributions.
 
+When the Web build is served over HTTPS, install DeepChat from the Chrome or Edge menu. In Safari on iPhone or iPad, use Share → Add to Home Screen and enable Open as Web App when offered. After the first successful online load, the app can open offline and display conversations saved in the current browser. Generating replies and syncing with WebDAV require a connection. Once a new version is ready, close all DeepChat windows and tabs on the same site and reopen to apply the update.
+
 ## Cloudflare Workers with GitHub
 
 The root `wrangler.jsonc` publishes `build/web` as static assets. No Worker handler, deployment shell script or GitHub Actions deployment job is required.
