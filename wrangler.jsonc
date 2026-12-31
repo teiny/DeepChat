@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "deepchat",
   "compatibility_date": "2026-12-01",
+  "previews": {},
   "assets": {
     "directory": "./build/web"
   }

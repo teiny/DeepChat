@@ -20,6 +20,8 @@ pnpm build
 
 本地开发运行 `pnpm dev`，地址为 `http://localhost:8090`。uTools 实时开发使用源码根目录的 `plugin.json`；日常使用导入 `dist/plugin.json`，无需启动开发服务。重建后重新加载插件以读取新资源；preload 变更需重启插件实例。
 
+Web 构建部署到 HTTPS 后，可通过 Chrome 或 Edge 的浏览器菜单安装 DeepChat。iPhone 或 iPad 的 Safari 可使用「分享 → 添加到主屏幕」，并启用「打开为网页 App」（若有该选项）。首次在线加载完成后，离线仍可打开界面并查看当前浏览器保存的会话。生成回复和 WebDAV 同步需要联网。新版资源就绪后，关闭同一站点所有 DeepChat 窗口和标签页，再打开即可切到新版。
+
 ## Cloudflare Workers 自动部署
 
 仓库根目录的 `wrangler.jsonc` 配置了 Workers 静态资源部署，发布目录为 `build/web`，无需编写 Worker 处理函数、部署 Shell 脚本或 GitHub Actions 发布流程。

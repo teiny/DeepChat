@@ -27,6 +27,7 @@ if (target === 'all' || target === 'utools') {
   fs.copyFileSync(path.join(root, 'utools/deepchat.png'), path.join(root, 'dist/deepchat.png'))
   fs.copyFileSync(path.join(root, 'LICENSE'), path.join(root, 'dist/LICENSE'))
 }
+if (target === 'all' || target === 'web') require('./pwa.cjs')(path.join(root, 'build/web'))
 for (const [distribution, output] of [['web', 'build/web'], ['utools', 'dist']]) {
   if (target === 'all' || target === distribution) {
     fs.copyFileSync(path.join(root, 'README.zh-CN.md'), path.join(root, output, 'README.zh-CN.md'))

@@ -6,12 +6,34 @@ const http = require('node:http')
 const { chromium } = require('playwright-core')
 const { bridge, database, temp, session } = require('./helpers.cjs')
 const root = path.resolve(__dirname, '../build/web')
-const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' }
-async function listen(t, handler) {
-  const server = http.createServer(handler)
+const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.webmanifest': 'application/manifest+json' }
+async function listen(t, handler, tls) {
+  const server = tls ? require('node:https').createServer(tls, handler) : http.createServer(handler)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); assert.equal(server.listening, false) })
-  return `http://127.0.0.1:${server.address().port}/`
+  return `${tls ? 'https' : 'http'}://127.0.0.1:${server.address().port}/`
+}
+function serveApp(pathname, response) {
+  const filename = path.resolve(root, '.' + decodeURIComponent(pathname))
+  const target = filename === root ? path.join(root, 'index.html') : filename
+  if (!target.startsWith(root + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) { response.writeHead(404); response.end(); return }
+  response.writeHead(200, { 'Content-Type': types[path.extname(target)] || 'application/octet-stream' })
+  fs.createReadStream(target).pipe(response)
+}
+function browserExecutable() {
+  return process.env.BROWSER_PATH || [
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/usr/bin/google-chrome', '/usr/bin/chromium',
+  ].find(filename => fs.existsSync(filename))
+}
+async function launchBrowser(t) {
+  const browserServer = await chromium.launchServer({ executablePath: browserExecutable(), headless: true, chromiumSandbox: true })
+  t.after(async () => {
+    await browserServer.close()
+    assert.ok(browserServer.process().exitCode !== null || browserServer.process().signalCode !== null, 'Temporary browser must exit')
+  })
+  return chromium.connect(browserServer.wsEndpoint())
 }
 const events = (text, model, usage, stopReason, sources = []) => [
   { type: 'message_start', message: { id: 'reply-test', model, usage: { ...usage, output_tokens: 0 } } },
@@ -156,13 +178,7 @@ async function assertUsage(page, count, screenshot) {
 }
 test('browser: Vue UI → local save/reload → CORS WebDAV → second device → mobile layout', { timeout: 90000 }, async t => {
   assert.ok(fs.existsSync(path.join(root, 'index.html')), 'Run pnpm build:web before browser tests')
-  const appUrl = await listen(t, (request, response) => {
-    const filename = path.resolve(root, '.' + decodeURIComponent(new URL(request.url, 'http://local').pathname))
-    const target = filename === root ? path.join(root, 'index.html') : filename
-    if (!target.startsWith(root + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) { response.writeHead(404); response.end(); return }
-    response.writeHead(200, { 'Content-Type': types[path.extname(target)] || 'application/octet-stream' })
-    fs.createReadStream(target).pipe(response)
-  })
+  const appUrl = await listen(t, (request, response) => serveApp(new URL(request.url, 'http://local').pathname, response))
   const davFiles = new Map(), davRequests = []
   let revision = 0, denyDav = false, exposeTag = true
   const davUrl = await listen(t, async (request, response) => {
@@ -185,17 +201,7 @@ test('browser: Vue UI → local save/reload → CORS WebDAV → second device �
     }
     response.writeHead(405); response.end()
   })
-  const executable = process.env.BROWSER_PATH || [
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    '/usr/bin/google-chrome', '/usr/bin/chromium',
-  ].find(filename => fs.existsSync(filename))
-  const browserServer = await chromium.launchServer({ executablePath: executable, headless: true, chromiumSandbox: true })
-  t.after(async () => {
-    await browserServer.close()
-    assert.ok(browserServer.process().exitCode !== null || browserServer.process().signalCode !== null, 'Temporary browser must exit')
-  })
-  const browser = await chromium.connect(browserServer.wsEndpoint())
+  const browser = await launchBrowser(t)
   const context = await browser.newContext({ viewport: { width: 1200, height: 860 } })
   await context.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedText = text } }, configurable: true })
@@ -700,4 +706,67 @@ test('browser: Vue UI → local save/reload → CORS WebDAV → second device �
   assert.equal(answerCount, 4)
   assert.ok(!apiRequests.some(url => /\/(asr|tts)$/.test(url)), 'Speech endpoints must never be called')
   assert.ok(apiRequests.every(url => url.startsWith('https://api.deepseek.com/')))
+})
+
+test('PWA: Chromium installability and offline reopening from a subdirectory', { timeout: 35000 }, async t => {
+  const prefix = '/preview/'
+  assert.equal(Boolean(process.env.PWA_TEST_PFX), Boolean(process.env.PWA_TEST_CERT_PIN), 'HTTPS testing needs a local PFX and its public-key pin')
+  const tls = process.env.PWA_TEST_PFX ? { pfx: fs.readFileSync(process.env.PWA_TEST_PFX) } : undefined
+  let offline = false
+  const base = await listen(t, (request, response) => {
+    if (offline) { request.socket.destroy(); return }
+    const { pathname } = new URL(request.url, 'http://local')
+    if (pathname === `${prefix}dav/index.json`) {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      response.end('{"data":"private test response"}')
+    } else if (pathname.startsWith(prefix)) serveApp('/' + pathname.slice(prefix.length), response)
+    else { response.writeHead(404); response.end() }
+  }, tls)
+  const appUrl = new URL(prefix, base.replace('127.0.0.1', 'localhost')).href
+  let context
+  t.after(async () => { await context?.close() })
+  const args = tls ? [`--ignore-certificate-errors-spki-list=${process.env.PWA_TEST_CERT_PIN}`] : []
+  context = await chromium.launchPersistentContext(temp(t), { executablePath: browserExecutable(), headless: true, chromiumSandbox: true, args })
+  const page = await context.newPage()
+  await page.addInitScript(body => {
+    const original = window.fetch
+    window.fetch = async (url, options) => String(url).startsWith('https://api.deepseek.com/')
+      ? new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      : original(url, options)
+  }, events('Offline history fixture', 'deepseek-flash', {}, 'end_turn'))
+  await page.goto(appUrl)
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const cdp = await context.newCDPSession(page)
+  const manifest = await cdp.send('Page.getAppManifest')
+  assert.deepEqual(manifest.errors, [])
+  assert.equal(manifest.manifest.startUrl, appUrl)
+  assert.equal(manifest.manifest.scope, appUrl)
+  assert.match(manifest.manifest.display, /^k?standalone$/i)
+  const installability = await cdp.send('Page.getInstallabilityErrors')
+  assert.deepEqual(installability.installabilityErrors, [])
+
+  await page.getByText('配置 DeepSeek API Key', { exact: true }).click()
+  await page.locator('#api-key').fill('pwa-test-only')
+  await page.getByText('保存密钥', { exact: true }).click()
+  await page.getByText('密钥已保存到此设备', { exact: true }).waitFor()
+  await page.getByText('关闭', { exact: true }).click()
+  await page.locator('.prompt').fill('Offline practice')
+  await page.locator('.prompt').press('Enter')
+  await page.getByText('Offline history fixture', { exact: true }).waitFor()
+  await page.waitForFunction(() => !document.querySelector('.send-button').textContent.includes('停止'))
+  const dav = await page.evaluate(async () => {
+    const url = new URL('dav/index.json', location.href)
+    const response = await fetch(url, { headers: { Authorization: 'Basic Zml4dHVyZQ==' } })
+    return { data: (await response.json()).data, cached: Boolean(await caches.match(url.href)) }
+  })
+  assert.deepEqual(dav, { data: 'private test response', cached: false })
+  assert.equal(await page.evaluate(async () => (await caches.match(location.href))?.status), 200, 'The app entry must stay cached until offline reopening')
+  offline = true
+  const reopened = await context.newPage()
+  const navigation = await reopened.goto(appUrl)
+  assert.ok(navigation.fromServiceWorker())
+  await reopened.locator('.session-title').first().click()
+  await reopened.getByText('Offline history fixture', { exact: true }).waitFor()
+  const notCached = await reopened.evaluate(() => fetch('dav/index.json').then(() => false, () => true))
+  assert.equal(notCached, true, 'Offline WebDAV must fail instead of returning a stale response')
 })
