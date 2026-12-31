@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { isDeepStrictEqual } = require('node:util')
 const { IDBFactory } = require('fake-indexeddb')
 const { bundle } = require('./bundle.cjs')
 
@@ -48,7 +49,12 @@ test('model preference: save/sync → request snapshot → continue original →
   app.setModel('deepseek-v4-pro')
   release()
   const settled = async () => {
-    await waitFor(() => Object.keys(app.useChatStore.getState().streaming).length === 0)
+    await waitFor(() => {
+      const { sessionCache, streaming } = app.useChatStore.getState()
+      const saved = runtime.repository.snapshot()[`chat:${id}`]?.value
+      return Object.keys(streaming).length === 0 && saved && sessionCache[id]
+        && isDeepStrictEqual(saved, JSON.parse(JSON.stringify(sessionCache[id])))
+    })
     return runtime.storage.load(id)
   }
   const first = await settled()

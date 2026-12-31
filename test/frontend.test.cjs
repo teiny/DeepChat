@@ -96,7 +96,10 @@ test('Vue shared core: desktop migration → upload → stream → sync during g
   remote.value = { ...saved, title: 'Remote edit' }
   await runtime.repository.merge({ [`chat:${id}`]: remote })
   release(); gate = undefined
-  await waitFor(() => app.useChatStore.getState().sessions.length === 2 && Object.keys(app.useChatStore.getState().streaming).length === 0)
+  await waitFor(() => {
+    const { activeId, sessions, streaming } = app.useChatStore.getState()
+    return activeId != null && activeId !== id && sessions.length === 2 && Object.keys(streaming).length === 0
+  })
   const copyId = app.useChatStore.getState().activeId
   assert.notEqual(copyId, id)
   assert.equal((await runtime.storage.load(copyId)).messages.length, 4)
